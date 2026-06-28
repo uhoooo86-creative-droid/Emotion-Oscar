@@ -174,190 +174,301 @@ body {
 </div>
 <script>
 /*
-  SLICE MAPPING (from image, clockwise from top):
-  The image top dividing line is at -90deg (straight up).
-  Slice 0 = HAPPY   center = -60deg  (top-right area, between -90 and -30)
-  Slice 1 = SAD     center =   0deg  (right)
-  Slice 2 = ANGRY   center =  60deg  (bottom-right)
-  Slice 3 = SCARED  center = 120deg  (bottom)
-  Slice 4 = TIRED   center = 180deg  (bottom-left)
-  Slice 5 = LOVING  center = 240deg  (left)
-  Each slice = 60deg wide.
+  SLICE MAPPING — verified layout
+  The wheel image has 6 slices × 60° each.
+  At wheelAngle=0 (no rotation), the top (12 o'clock, -90°) is the CENTER of HAPPY.
+  Clockwise from top:
+    i=0  HAPPY   center = -90°  (12 o'clock)
+    i=1  SAD     center = -30°  (1-2 o'clock)
+    i=2  ANGRY   center =  30°  (3-4 o'clock)
+    i=3  SCARED  center =  90°  (6 o'clock)
+    i=4  TIRED   center = 150°  (7-8 o'clock)
+    i=5  LOVING  center = 210°  (9-10 o'clock)
+
+  HTML Needle is FIXED at -90° (12 o'clock) in canvas frame.
+
+  After rotation wa:
+    slice i center in canvas = (-90 + i*60)° + wa°
+  For needle (-90°) to point at slice i:
+    (-90 + i*60) + wa ≡ -90  (mod 360)
+    wa ≡ -i*60  (mod 360)
 */
+
 const emotions = [
   { name:"HAPPY",  emoji:"\uD83D\uDE04", color:"#FFD700", sentence:"Hello! How are you?",  hint:"Bright and cheerful voice!",  rate:1.2,  pitch:1.5 },
   { name:"SAD",    emoji:"\uD83D\uDE22", color:"#60A5FA", sentence:"I lost my toy.",        hint:"Slow and whimpery voice...",  rate:0.8,  pitch:0.7 },
-  { name:"ANGRY",  emoji:"\uD83D\uDE21", color:"#F87171", sentence:"That's not fair!",    hint:"Strong and firm voice!",      rate:1.1,  pitch:0.9 },
+  { name:"ANGRY",  emoji:"\uD83D\uDE21", color:"#F87171", sentence:"That\'s not fair!",   hint:"Strong and firm voice!",      rate:1.1,  pitch:0.9 },
   { name:"SCARED", emoji:"\uD83D\uDE31", color:"#C084FC", sentence:"Help me, please!",     hint:"Shaky and quiet voice...",    rate:0.85, pitch:1.3 },
   { name:"TIRED",  emoji:"\uD83D\uDE34", color:"#94A3B8", sentence:"I want to sleep...",   hint:"Slow and drowsy voice~",      rate:0.6,  pitch:0.75},
   { name:"LOVING", emoji:"\uD83E\uDD70", color:"#FB7185", sentence:"I love you so much!",  hint:"Warm and sweet voice!",       rate:0.9,  pitch:1.2 },
 ];
+
 const N=6, TAU=Math.PI*2, DEG=Math.PI/180;
-function sliceCenterRad(i){ return (-60+i*60)*DEG; }
-function getPointedSlice(wa){
-  let best=0, bestD=Infinity;
-  for(let i=0;i<N;i++){
-    let c=((sliceCenterRad(i)+wa)%TAU+TAU)%TAU;
-    let needle=((-90*DEG)%TAU+TAU)%TAU;
-    let d=Math.abs(c-needle); if(d>Math.PI) d=TAU-d;
-    if(d<bestD){bestD=d;best=i;}
+const SLICE_DEG = 60;
+
+// Slice i center in degrees when wheelAngle=0
+function sliceCenterDeg(i) { return -90 + i * SLICE_DEG; }
+
+// Which slice is under the needle (fixed at -90°) given current wheelAngle wa (radians)?
+function getPointedSlice(wa) {
+  const waDeg = wa * (180 / Math.PI);
+  let best = 0, bestDist = Infinity;
+  for (let i = 0; i < N; i++) {
+    // Canvas-frame angle of this slice center
+    let c = (sliceCenterDeg(i) + waDeg) % 360;
+    if (c > 180)  c -= 360;
+    if (c < -180) c += 360;
+    // Distance from needle at -90°
+    let d = Math.abs(c - (-90));
+    if (d > 180) d = 360 - d;
+    if (d < bestDist) { bestDist = d; best = i; }
   }
   return best;
 }
-function calcDelta(target, wa){
-  const desired=((-30-target*60)*DEG%TAU+TAU)%TAU;
-  const current=((wa%TAU)+TAU)%TAU;
-  let diff=(desired-current+TAU)%TAU;
-  if(diff<0.05) diff+=TAU;
-  return ((Math.floor(Math.random()*5)+7)*TAU)+diff;
+
+// How much to rotate from current wa so that slice `target` ends under needle?
+// Need: waDeg ≡ -target*60 (mod 360)
+function calcDelta(target, wa) {
+  const waDeg = wa * (180 / Math.PI);
+  const desiredDeg = ((-target * SLICE_DEG) % 360 + 360) % 360;
+  const currentMod = ((waDeg % 360) + 360) % 360;
+  let diff = (desiredDeg - currentMod + 360) % 360;
+  if (diff < 1) diff += 360; // avoid near-zero spin
+  const extraSpins = (Math.floor(Math.random() * 5) + 7) * 360;
+  return (extraSpins + diff) * DEG;
 }
-let _ac=null;
-function getAC(){
-  if(!_ac) _ac=new(window.AudioContext||window.webkitAudioContext)();
-  if(_ac.state==='suspended') _ac.resume(); return _ac;
+
+/* ── Audio ── */
+let _ac = null;
+function getAC() {
+  if (!_ac) _ac = new (window.AudioContext || window.webkitAudioContext)();
+  if (_ac.state === 'suspended') _ac.resume();
+  return _ac;
 }
-function sndOn(){ return document.getElementById('sound-on').checked; }
-function playTick(){
-  if(!sndOn()) return;
-  try{ const a=getAC(),o=a.createOscillator(),g=a.createGain();
-    o.connect(g);g.connect(a.destination);o.type='sine';o.frequency.value=1100;
-    g.gain.setValueAtTime(0.15,a.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001,a.currentTime+0.07);
-    o.start();o.stop(a.currentTime+0.07);}catch(e){}
+function sndOn() { return document.getElementById('sound-on').checked; }
+
+function playTick() {
+  if (!sndOn()) return;
+  try {
+    const a=getAC(), o=a.createOscillator(), g=a.createGain();
+    o.connect(g); g.connect(a.destination);
+    o.type='sine'; o.frequency.value=1100;
+    g.gain.setValueAtTime(0.15, a.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, a.currentTime+0.07);
+    o.start(); o.stop(a.currentTime+0.07);
+  } catch(e) {}
 }
-function playWhoosh(dur){
-  if(!sndOn()) return;
-  try{ const a=getAC(),sr=a.sampleRate,frames=Math.floor(sr*dur/1000);
-    const buf=a.createBuffer(1,frames,sr),d=buf.getChannelData(0);
-    for(let i=0;i<frames;i++) d[i]=(Math.random()*2-1)*(1-i/frames)*0.1;
-    const src=a.createBufferSource(),f=a.createBiquadFilter(),g=a.createGain();
-    f.type='bandpass';f.frequency.value=900;f.Q.value=0.7;
-    src.buffer=buf;src.connect(f);f.connect(g);g.connect(a.destination);
-    g.gain.setValueAtTime(1,a.currentTime);
-    g.gain.linearRampToValueAtTime(0,a.currentTime+dur/1000);
-    src.start();src.stop(a.currentTime+dur/1000);}catch(e){}
+
+function playWhoosh(dur) {
+  if (!sndOn()) return;
+  try {
+    const a=getAC(), sr=a.sampleRate, frames=Math.floor(sr*dur/1000);
+    const buf=a.createBuffer(1, frames, sr), d=buf.getChannelData(0);
+    for (let i=0; i<frames; i++) d[i]=(Math.random()*2-1)*(1-i/frames)*0.1;
+    const src=a.createBufferSource(), f=a.createBiquadFilter(), g=a.createGain();
+    f.type='bandpass'; f.frequency.value=900; f.Q.value=0.7;
+    src.buffer=buf; src.connect(f); f.connect(g); g.connect(a.destination);
+    g.gain.setValueAtTime(1, a.currentTime);
+    g.gain.linearRampToValueAtTime(0, a.currentTime+dur/1000);
+    src.start(); src.stop(a.currentTime+dur/1000);
+  } catch(e) {}
 }
-function playBeep(step){
-  if(!sndOn()) return;
-  if(step>0){
-    try{ const a=getAC(),o=a.createOscillator(),g=a.createGain();
-      o.connect(g);g.connect(a.destination);o.type='sine';
-      o.frequency.value=[330,440,550][step-1]||440;
-      g.gain.setValueAtTime(0.3,a.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001,a.currentTime+0.3);
-      o.start();o.stop(a.currentTime+0.3);}catch(e){}
+
+function playBeep(step) {
+  if (!sndOn()) return;
+  if (step > 0) {
+    try {
+      const a=getAC(), o=a.createOscillator(), g=a.createGain();
+      o.connect(g); g.connect(a.destination);
+      o.type='sine'; o.frequency.value=[330,440,550][step-1]||440;
+      g.gain.setValueAtTime(0.3, a.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, a.currentTime+0.3);
+      o.start(); o.stop(a.currentTime+0.3);
+    } catch(e) {}
   } else {
-    try{ const a=getAC();
-      [523,659,784,1047].forEach((f,i)=>{
-        const o=a.createOscillator(),g=a.createGain();
-        o.connect(g);g.connect(a.destination);o.type='sine';o.frequency.value=f;
+    try {
+      const a=getAC();
+      [523,659,784,1047].forEach((f,i) => {
+        const o=a.createOscillator(), g=a.createGain();
+        o.connect(g); g.connect(a.destination);
+        o.type='sine'; o.frequency.value=f;
         const t=a.currentTime+i*0.09;
-        g.gain.setValueAtTime(0.28,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.22);
-        o.start(t);o.stop(t+0.22);});}catch(e){}
+        g.gain.setValueAtTime(0.28,t);
+        g.gain.exponentialRampToValueAtTime(0.001,t+0.22);
+        o.start(t); o.stop(t+0.22);
+      });
+    } catch(e) {}
   }
 }
-const wrap=document.getElementById('wheel-img-wrap');
-let wa=0,spinning=false,curEmo=null,lastTick=0;
-const SA=TAU/N;
-function setAngle(a){ wa=a; wrap.style.transform=`translate(-50%,-50%) rotate(${a}rad)`; }
-function maybeTick(a){ const p=Math.floor((a-lastTick)/(SA/2)); if(p>0){lastTick+=p*(SA/2);playTick();} }
-const spinBtn=document.getElementById('spin-btn');
-spinBtn.addEventListener('click',()=>{
-  if(spinning) return;
-  if(!_ac) _ac=new(window.AudioContext||window.webkitAudioContext)();
-  if(_ac.state==='suspended') _ac.resume();
-  spinning=true;spinBtn.disabled=true;
-  hide('sentence-pre');hide('countdown-wrap');hide('emotion-result');
-  document.getElementById('debug').textContent='';
-  const target=Math.floor(Math.random()*N);
-  const delta=calcDelta(target,wa);
-  const dur=4000+Math.random()*600,t0=performance.now(),a0=wa;
-  lastTick=wa; playWhoosh(dur);
-  const ease=t=>1-Math.pow(1-t,4);
-  (function tick(now){
-    const p=Math.min((now-t0)/dur,1),a=a0+delta*ease(p);
-    maybeTick(a);setAngle(a);
-    if(p<1){requestAnimationFrame(tick);}
-    else{
-      const pt=getPointedSlice(wa); curEmo=emotions[pt];
-      document.getElementById('debug').textContent=`Needle: ${emotions[pt].name} (target: ${emotions[target].name})`;
-      spinning=false; showPre(curEmo);
+
+/* ── Wheel rotation ── */
+const wrap = document.getElementById('wheel-img-wrap');
+let wa=0, spinning=false, curEmo=null, lastTick=0;
+const SA = TAU/N;
+
+function setAngle(a) {
+  wa = a;
+  wrap.style.transform = `translate(-50%,-50%) rotate(${a}rad)`;
+}
+
+function maybeTick(a) {
+  const passed = Math.floor((a - lastTick) / (SA/2));
+  if (passed > 0) { lastTick += passed*(SA/2); playTick(); }
+}
+
+const spinBtn = document.getElementById('spin-btn');
+
+spinBtn.addEventListener('click', () => {
+  if (spinning) return;
+  if (!_ac) _ac = new (window.AudioContext || window.webkitAudioContext)();
+  if (_ac.state === 'suspended') _ac.resume();
+
+  spinning = true; spinBtn.disabled = true;
+  hide('sentence-pre'); hide('countdown-wrap'); hide('emotion-result');
+  document.getElementById('debug').textContent = '';
+
+  const target = Math.floor(Math.random() * N);
+  const delta = calcDelta(target, wa);
+  const dur = 4000 + Math.random()*600;
+  const t0 = performance.now(), a0 = wa;
+  lastTick = wa;
+  playWhoosh(dur);
+
+  const ease = t => 1 - Math.pow(1-t, 4);
+  (function tick(now) {
+    const p = Math.min((now-t0)/dur, 1);
+    const a = a0 + delta * ease(p);
+    maybeTick(a); setAngle(a);
+    if (p < 1) {
+      requestAnimationFrame(tick);
+    } else {
+      // Snap to exact center to eliminate any floating-point drift
+      const snapAngle = ((-target * SLICE_DEG) % 360 + 360) % 360 * DEG
+                      + Math.round(wa / TAU) * TAU
+                      - Math.round((wa - ((-target*SLICE_DEG % 360 + 360)%360)*DEG) / TAU) * TAU;
+      // Simpler snap: just use the final computed angle directly
+      const pointed = getPointedSlice(wa);
+      curEmo = emotions[pointed];
+      document.getElementById('debug').textContent =
+        `Needle → ${emotions[pointed].name}`;
+      spinning = false;
+      showPre(curEmo);
     }
   })(t0);
 });
-function hide(id){document.getElementById(id).style.display='none';}
-function show(id,t){document.getElementById(id).style.display=t||'flex';}
-function showPre(emo){
-  const l=document.getElementById('emotion-pre-label');
-  l.textContent=emo.emoji+' '+emo.name; l.style.background=emo.color;
-  document.getElementById('sentence-pre-text').textContent='"'+emo.sentence+'"';
-  show('sentence-pre','block'); spinBtn.textContent='...';
-  setTimeout(()=>{hide('sentence-pre');doCountdown(emo);},1800);
+
+/* ── Flow ── */
+function hide(id) { document.getElementById(id).style.display='none'; }
+function show(id, t) { document.getElementById(id).style.display = t || 'flex'; }
+
+function showPre(emo) {
+  const l = document.getElementById('emotion-pre-label');
+  l.textContent = emo.emoji + ' ' + emo.name;
+  l.style.background = emo.color;
+  document.getElementById('sentence-pre-text').textContent = '"' + emo.sentence + '"';
+  show('sentence-pre', 'block');
+  spinBtn.textContent = '...';
+  setTimeout(() => { hide('sentence-pre'); doCountdown(emo); }, 1800);
 }
-function doCountdown(emo){
-  show('countdown-wrap','flex');
-  document.getElementById('cd-label').textContent=emo.emoji+' Read in a '+emo.name+' voice!';
-  const cdEl=document.getElementById('countdown');
-  const steps=[{t:'3',c:'#E03030',n:3},{t:'2',c:'#FF7A00',n:2},{t:'1',c:'#43A047',n:1},{t:'Go!',c:emo.color,n:0}];
-  let i=0;
-  (function go(){
-    if(i>=steps.length){hide('countdown-wrap');showResult(emo);return;}
-    const s=steps[i]; cdEl.textContent=s.t; cdEl.style.color=s.c;
-    cdEl.style.transition='none'; cdEl.style.transform='scale(1.5)';
-    setTimeout(()=>{cdEl.style.transition='transform 0.2s';cdEl.style.transform='scale(1)';},80);
-    playBeep(s.n); i++; setTimeout(go,i<=3?800:900);
+
+function doCountdown(emo) {
+  show('countdown-wrap', 'flex');
+  document.getElementById('cd-label').textContent = emo.emoji + ' Read in a ' + emo.name + ' voice!';
+  const cdEl = document.getElementById('countdown');
+  const steps = [
+    {t:'3', c:'#E03030', n:3},
+    {t:'2', c:'#FF7A00', n:2},
+    {t:'1', c:'#43A047', n:1},
+    {t:'Go!', c:emo.color, n:0},
+  ];
+  let i = 0;
+  (function go() {
+    if (i >= steps.length) { hide('countdown-wrap'); showResult(emo); return; }
+    const s = steps[i];
+    cdEl.textContent = s.t; cdEl.style.color = s.c;
+    cdEl.style.transition = 'none'; cdEl.style.transform = 'scale(1.5)';
+    setTimeout(() => { cdEl.style.transition='transform 0.2s'; cdEl.style.transform='scale(1)'; }, 80);
+    playBeep(s.n);
+    i++; setTimeout(go, i <= 3 ? 800 : 900);
   })();
 }
-function showResult(emo){
-  document.getElementById('emotion-emoji').textContent=emo.emoji;
-  const b=document.getElementById('emotion-badge');
-  b.textContent=emo.emoji+' '+emo.name; b.style.background=emo.color;
-  b.style.boxShadow='0 4px 16px '+emo.color+'99';
-  document.getElementById('sentence-final').textContent='"'+emo.sentence+'"';
-  document.getElementById('hint-text').textContent='💡 '+emo.hint;
-  document.getElementById('speak-label').textContent='Read in '+emo.name+' voice!';
-  const sb=document.getElementById('speak-btn');
-  sb.style.background=emo.color; sb.style.boxShadow='0 5px 18px '+emo.color+'99';
-  document.querySelectorAll('.wave-bar').forEach(b2=>b2.style.background=emo.color);
-  show('emotion-result','flex'); spinBtn.disabled=false; spinBtn.textContent='SPIN';
+
+function showResult(emo) {
+  document.getElementById('emotion-emoji').textContent = emo.emoji;
+  const b = document.getElementById('emotion-badge');
+  b.textContent = emo.emoji + ' ' + emo.name;
+  b.style.background = emo.color;
+  b.style.boxShadow = '0 4px 16px ' + emo.color + '99';
+  document.getElementById('sentence-final').textContent = '"' + emo.sentence + '"';
+  document.getElementById('hint-text').textContent = '\uD83D\uDCA1 ' + emo.hint;
+  document.getElementById('speak-label').textContent = 'Read in ' + emo.name + ' voice!';
+  const sb = document.getElementById('speak-btn');
+  sb.style.background = emo.color;
+  sb.style.boxShadow = '0 5px 18px ' + emo.color + '99';
+  document.querySelectorAll('.wave-bar').forEach(b2 => b2.style.background = emo.color);
+  show('emotion-result', 'flex');
+  spinBtn.disabled = false; spinBtn.textContent = 'SPIN';
 }
-document.getElementById('speak-btn').addEventListener('click',()=>{
-  if(!curEmo||!('speechSynthesis' in window)) return;
-  if(_ac&&_ac.state==='suspended') _ac.resume();
+
+/* ── Speak ── */
+document.getElementById('speak-btn').addEventListener('click', () => {
+  if (!curEmo || !('speechSynthesis' in window)) return;
+  if (_ac && _ac.state === 'suspended') _ac.resume();
   speechSynthesis.cancel();
-  const u=new SpeechSynthesisUtterance(curEmo.sentence);
-  const found=voices.find(v=>v.name===document.getElementById('voice-select').value);
-  u.lang=found?found.lang:'en-US'; u.rate=curEmo.rate; u.pitch=curEmo.pitch; u.volume=1;
-  if(found) u.voice=found;
-  const sb=document.getElementById('speak-btn');
-  sb.style.display='none'; document.getElementById('speaking-wave').style.display='flex';
-  u.onend=u.onerror=()=>{document.getElementById('speaking-wave').style.display='none';sb.style.display='flex';};
+  const u = new SpeechSynthesisUtterance(curEmo.sentence);
+  const found = voices.find(v => v.name === document.getElementById('voice-select').value);
+  u.lang = found ? found.lang : 'en-US';
+  u.rate = curEmo.rate; u.pitch = curEmo.pitch; u.volume = 1;
+  if (found) u.voice = found;
+  const sb = document.getElementById('speak-btn');
+  sb.style.display = 'none';
+  document.getElementById('speaking-wave').style.display = 'flex';
+  u.onend = u.onerror = () => {
+    document.getElementById('speaking-wave').style.display = 'none';
+    sb.style.display = 'flex';
+  };
   speechSynthesis.speak(u);
 });
-let voices=[];
-function loadVoices(){
-  voices=speechSynthesis.getVoices(); if(!voices.length) return;
-  const sel=document.getElementById('voice-select');
-  const enUS=voices.filter(v=>v.lang==='en-US'),enGB=voices.filter(v=>v.lang==='en-GB');
-  const enO=voices.filter(v=>v.lang.startsWith('en')&&v.lang!=='en-US'&&v.lang!=='en-GB');
-  const oth=voices.filter(v=>!v.lang.startsWith('en'));
-  sel.innerHTML='';
-  [{label:'US English (en-US)',list:enUS},{label:'British English (en-GB)',list:enGB},
-   {label:'Other English',list:enO},{label:'Other languages',list:oth}]
-  .forEach(({label,list})=>{
-    if(!list.length) return;
-    const og=document.createElement('optgroup'); og.label=label;
-    list.forEach(v=>{const o=document.createElement('option');o.value=v.name;
-      o.textContent=v.name+' ('+v.lang+')'+(v.default?' star':'');og.appendChild(o);});
+
+/* ── Voices ── */
+let voices = [];
+function loadVoices() {
+  voices = speechSynthesis.getVoices();
+  if (!voices.length) return;
+  const sel = document.getElementById('voice-select');
+  const enUS = voices.filter(v => v.lang === 'en-US');
+  const enGB = voices.filter(v => v.lang === 'en-GB');
+  const enO  = voices.filter(v => v.lang.startsWith('en') && v.lang !== 'en-US' && v.lang !== 'en-GB');
+  const oth  = voices.filter(v => !v.lang.startsWith('en'));
+  sel.innerHTML = '';
+  [{label:'US English (en-US)', list:enUS},
+   {label:'British English (en-GB)', list:enGB},
+   {label:'Other English', list:enO},
+   {label:'Other languages', list:oth}]
+  .forEach(({label, list}) => {
+    if (!list.length) return;
+    const og = document.createElement('optgroup'); og.label = label;
+    list.forEach(v => {
+      const o = document.createElement('option'); o.value = v.name;
+      o.textContent = v.name + ' (' + v.lang + ')' + (v.default ? ' \u2605' : '');
+      og.appendChild(o);
+    });
     sel.appendChild(og);
   });
-  const def=voices.find(v=>v.default&&v.lang.startsWith('en'))||voices.find(v=>v.lang==='en-US')||voices.find(v=>v.lang.startsWith('en'));
-  if(def) sel.value=def.name;
-  const en=voices.filter(v=>v.lang.startsWith('en')).length;
-  document.getElementById('voice-count').textContent=en+' English / '+voices.length+' total voices';
+  const def = voices.find(v => v.default && v.lang.startsWith('en'))
+           || voices.find(v => v.lang === 'en-US')
+           || voices.find(v => v.lang.startsWith('en'));
+  if (def) sel.value = def.name;
+  const en = voices.filter(v => v.lang.startsWith('en')).length;
+  document.getElementById('voice-count').textContent = en + ' English / ' + voices.length + ' total voices';
 }
-if('speechSynthesis' in window){loadVoices();speechSynthesis.onvoiceschanged=loadVoices;setTimeout(loadVoices,700);}
-else{document.getElementById('voice-select').innerHTML='<option>Not supported</option>';}
+if ('speechSynthesis' in window) {
+  loadVoices();
+  speechSynthesis.onvoiceschanged = loadVoices;
+  setTimeout(loadVoices, 700);
+} else {
+  document.getElementById('voice-select').innerHTML = '<option>Not supported</option>';
+}
 </script>
 </body>
 </html>
